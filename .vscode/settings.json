@@ -1,0 +1,7 @@
+{
+    "rust-analyzer.numThreads": null,
+    "[rust]": {
+        "editor.defaultFormatter": "rust-lang.rust-analyzer",
+        "editor.formatOnSave": true
+    }
+}
