@@ -1,0 +1,467 @@
+use bevy::prelude::*;
+use rand::prelude::*;
+
+const MARGIN: Val = Val::Px(12.);
+const ROWS: i32 = 5;
+const COLS: i32 = 6;
+
+const NORMAL_CELL_COLOR: Color = Color::srgb(0.25, 0.25, 0.25);
+const PLAYER_CELL_COLOR: Color = Color::srgb(0.35, 0.35, 0.75);
+const EATEN_CELL_COLOR: Color = Color::srgb(0.15, 0.15, 0.15);
+
+// A tuple struct for our question data
+struct QuestionData(&'static str, fn(i32) -> bool);
+
+/// Define the states of our game
+#[derive(States, Debug, Clone, PartialEq, Eq, Hash, Default)]
+enum GameState {
+    #[default]
+    Playing,
+    LevelComplete,
+}
+
+fn main() {
+    App::new()
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Number Munchers".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))
+        // --- Add Game State ---
+        .init_state::<GameState>()
+        .add_event::<GenerateLevelEvent>()
+        // --- Let's add a bank of questions ---
+        .insert_resource(QuestionBank {
+            questions: vec![
+                QuestionData("What numbers are divisible by 3?", |n| n % 3 == 0),
+                QuestionData("What numbers are even?", |n| n % 2 == 0),
+                QuestionData("What numbers are prime?", |n| is_prime(n)),
+                QuestionData("What numbers are greater than 50?", |n| n > 50),
+            ],
+        })
+        .insert_resource(NextQuestionIndex(0))
+        .insert_resource(CurrentQuestion::default())
+        .insert_resource(PlayerPosition {
+            row: ROWS / 2,
+            col: COLS / 2,
+        })
+        // --- Systems ---
+        .add_systems(Startup, (setup_camera, trigger_level_generation))
+        .add_systems(
+            Update,
+            (
+                level_manager, // Listens for events regardless of state
+                spawn_level_ui,  // Listens for events regardless of state
+                regenerate_level_on_input, // Manages its own state logic
+                // These systems only run when the game is in the 'Playing' state
+                (
+                    player_movement,
+                    (eat_number, check_win_condition).chain(),
+                    update_player_visual,
+                )
+                    .run_if(in_state(GameState::Playing)),
+            ),
+        )
+        // This system runs only ONCE when we ENTER the LevelComplete state
+        .add_systems(OnEnter(GameState::LevelComplete), spawn_level_complete_ui)
+        .run();
+}
+
+// --- COMPONENTS ---
+#[derive(Component)]
+struct UiRoot; // Marker for the main UI node
+
+#[derive(Component)]
+struct LevelCompleteScreen; // Marker for the win screen
+
+#[derive(Component)]
+struct GridCellPosition {
+    row: i32,
+    col: i32,
+}
+
+#[derive(Component)]
+struct GameCell {
+    value: i32,
+}
+
+#[derive(Component)]
+struct Eaten; // Marker component for eaten cells
+
+// --- RESOURCES ---
+#[derive(Resource)]
+struct QuestionBank {
+    questions: Vec<QuestionData>,
+}
+
+#[derive(Resource)]
+struct NextQuestionIndex(usize);
+
+#[derive(Resource, Default)]
+struct CurrentQuestion {
+    text: String,
+    validation_logic: fn(i32) -> bool,
+}
+
+#[derive(Resource, Debug, Copy, Clone)]
+struct PlayerPosition {
+    row: i32,
+    col: i32,
+}
+
+// --- EVENTS ---
+#[derive(Event)]
+struct GenerateLevelEvent;
+
+// --- SYSTEMS ---
+
+fn setup_camera(mut commands: Commands) {
+    commands.spawn(Camera2d::default());
+}
+
+/// A simple system to send the initial event to build the first level.
+fn trigger_level_generation(mut event_writer: EventWriter<GenerateLevelEvent>) {
+    event_writer.send(GenerateLevelEvent);
+}
+
+/// Listens for keyboard input. Its behavior depends on the current game state.
+fn regenerate_level_on_input(
+    keyboard_input: Res<ButtonInput<KeyCode>>,
+    mut event_writer: EventWriter<GenerateLevelEvent>,
+    current_state: Res<State<GameState>>,
+    mut next_state: ResMut<NextState<GameState>>,
+) {
+    if keyboard_input.just_pressed(KeyCode::Space) {
+        // Only allow restarting from the level complete screen
+        if *current_state.get() == GameState::LevelComplete {
+            event_writer.send(GenerateLevelEvent);
+            // Crucially, we set the state back to Playing
+            next_state.set(GameState::Playing);
+        }
+    }
+}
+
+/// GAME LOGIC: This system updates the game state when a new level is requested.
+fn level_manager(
+    mut events: EventReader<GenerateLevelEvent>,
+    mut question: ResMut<CurrentQuestion>,
+    bank: Res<QuestionBank>,
+    mut next_index: ResMut<NextQuestionIndex>,
+) {
+    if events.is_empty() {
+        return;
+    }
+    events.clear();
+
+    let question_data = &bank.questions[next_index.0];
+    question.text = question_data.0.to_string();
+    question.validation_logic = question_data.1;
+    next_index.0 = (next_index.0 + 1) % bank.questions.len();
+}
+
+/// UI SYSTEM: This system despawns old UI and spawns the new level.
+fn spawn_level_ui(
+    mut commands: Commands,
+    mut events: EventReader<GenerateLevelEvent>,
+    asset_server: Res<AssetServer>,
+    question: Res<CurrentQuestion>,
+    mut player_pos: ResMut<PlayerPosition>,
+    ui_root_query: Query<Entity, With<UiRoot>>,
+    win_screen_query: Query<Entity, With<LevelCompleteScreen>>,
+) {
+    if events.is_empty() {
+        return;
+    }
+    events.clear();
+
+    // Despawn any old UI
+    for entity in ui_root_query.iter().chain(win_screen_query.iter()) {
+        commands.entity(entity).despawn_recursive();
+    }
+
+    // Reset player to the center for the new level
+    player_pos.row = ROWS / 2;
+    player_pos.col = COLS / 2;
+
+    let font = asset_server.load("fonts/MonofurNerdFont-Bold.ttf");
+
+    commands
+        .spawn((
+            UiRoot,
+            NodeBundle {
+                style: Style {
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    padding: UiRect::all(MARGIN),
+                    row_gap: MARGIN,
+                    ..default()
+                },
+                background_color: BackgroundColor(Color::BLACK),
+                ..default()
+            },
+        ))
+        .with_children(|builder| {
+            builder.spawn(
+                TextBundle::from_section(
+                    question.text.clone(),
+                    TextStyle {
+                        font: font.clone(),
+                        font_size: 40.0,
+                        color: Color::WHITE,
+                    },
+                )
+                .with_style(Style {
+                    margin: UiRect::bottom(MARGIN),
+                    ..default()
+                }),
+            );
+
+            builder
+                .spawn(NodeBundle {
+                    style: Style {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: MARGIN,
+                        ..default()
+                    },
+                    ..default()
+                })
+                .with_children(|builder| {
+                    let mut rng = thread_rng();
+                    for r in 0..ROWS {
+                        builder
+                            .spawn(NodeBundle {
+                                style: Style {
+                                    flex_direction: FlexDirection::Row,
+                                    column_gap: MARGIN,
+                                    ..default()
+                                },
+                                ..default()
+                            })
+                            .with_children(|builder| {
+                                for c in 0..COLS {
+                                    spawn_grid_cell(
+                                        builder,
+                                        font.clone(),
+                                        rng.gen_range(0..100),
+                                        r,
+                                        c,
+                                    );
+                                }
+                            });
+                    }
+                });
+        });
+}
+
+/// A helper function to spawn one cell with its position and value.
+fn spawn_grid_cell(
+    builder: &mut ChildSpawner,
+    font: Handle<Font>,
+    value: i32,
+    row: i32,
+    col: i32,
+) {
+    builder
+        .spawn((
+            NodeBundle {
+                style: Style {
+                    width: Val::Px(100.0),
+                    height: Val::Px(100.0),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                background_color: BackgroundColor(NORMAL_CELL_COLOR),
+                ..default()
+            },
+            GameCell { value },
+            GridCellPosition { row, col },
+        ))
+        .with_children(|builder| {
+            builder.spawn(TextBundle::from_section(
+                value.to_string(),
+                TextStyle {
+                    font,
+                    font_size: 32.0,
+                    color: Color::WHITE,
+                },
+            ));
+        });
+}
+
+/// Handles player movement via keyboard input.
+fn player_movement(
+    keyboard_input: Res<ButtonInput<KeyCode>>,
+    mut player_pos: ResMut<PlayerPosition>,
+) {
+    let mut moved = false;
+    let mut new_pos = *player_pos;
+
+    if keyboard_input.just_pressed(KeyCode::ArrowUp) {
+        new_pos.row -= 1;
+        moved = true;
+    }
+    if keyboard_input.just_pressed(KeyCode::ArrowDown) {
+        new_pos.row += 1;
+        moved = true;
+    }
+    if keyboard_input.just_pressed(KeyCode::ArrowLeft) {
+        new_pos.col -= 1;
+        moved = true;
+    }
+    if keyboard_input.just_pressed(KeyCode::ArrowRight) {
+        new_pos.col += 1;
+        moved = true;
+    }
+
+    if moved {
+        // Clamp position to be within the grid
+        new_pos.row = new_pos.row.clamp(0, ROWS - 1);
+        new_pos.col = new_pos.col.clamp(0, COLS - 1);
+        *player_pos = new_pos;
+    }
+}
+
+/// Updates the background color of cells to show player position.
+fn update_player_visual(
+    player_pos: Res<PlayerPosition>,
+    mut cells: Query<(&GridCellPosition, &mut BackgroundColor), Without<Eaten>>,
+) {
+    if !player_pos.is_changed() {
+        return;
+    }
+
+    for (cell_pos, mut color) in &mut cells {
+        if cell_pos.row == player_pos.row && cell_pos.col == player_pos.col {
+            *color = PLAYER_CELL_COLOR.into();
+        } else {
+            *color = NORMAL_CELL_COLOR.into();
+        }
+    }
+}
+
+/// "Eats" a number if it's a correct answer.
+fn eat_number(
+    mut commands: Commands,
+    player_pos: Res<PlayerPosition>,
+    question: Res<CurrentQuestion>,
+    cells_query: Query<
+        (Entity, &GameCell, &GridCellPosition, &Children),
+        Without<Eaten>,
+    >,
+    mut text_query: Query<&mut Visibility, With<Text>>,
+    mut bg_color_query: Query<&mut BackgroundColor>,
+) {
+    if !player_pos.is_changed() {
+        return;
+    }
+
+    for (entity, cell, cell_pos, children) in &cells_query {
+        if cell_pos.row == player_pos.row && cell_pos.col == player_pos.col {
+            if (question.validation_logic)(cell.value) {
+                commands.entity(entity).insert(Eaten);
+
+                // Change the background color permanently
+                if let Ok(mut bg_color) = bg_color_query.get_mut(entity) {
+                    *bg_color = EATEN_CELL_COLOR.into();
+                }
+
+                for &child in children.iter() {
+                    if let Ok(mut text_visibility) = text_query.get_mut(child) {
+                        *text_visibility = Visibility::Hidden;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Checks if all correct answers have been eaten. If so, changes the game state.
+fn check_win_condition(
+    question: Res<CurrentQuestion>,
+    cells_query: Query<(&GameCell, Option<&Eaten>)>,
+    mut next_state: ResMut<NextState<GameState>>,
+) {
+    // This query is cheap, but we can avoid running it if no cells were eaten this frame.
+    // For now, we run it every frame for simplicity.
+
+    let mut all_eaten = true;
+    for (cell, eaten_component) in &cells_query {
+        if (question.validation_logic)(cell.value) && eaten_component.is_none() {
+            // Found a correct answer that hasn't been eaten
+            all_eaten = false;
+            break;
+        }
+    }
+
+    if all_eaten {
+        // Instead of sending an event, we change the state.
+        next_state.set(GameState::LevelComplete);
+    }
+}
+
+/// Spawns the win screen. This system only runs once when entering the LevelComplete state.
+fn spawn_level_complete_ui(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    ui_root_query: Query<Entity, With<UiRoot>>,
+) {
+    // Despawn the main game UI
+    for entity in &ui_root_query {
+        commands.entity(entity).despawn_recursive();
+    }
+
+    let font = asset_server.load("fonts/MonofurNerdFont-Bold.ttf");
+    commands
+        .spawn((
+            LevelCompleteScreen,
+            NodeBundle {
+                style: Style {
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    row_gap: MARGIN,
+                    ..default()
+                },
+                background_color: BackgroundColor(Color::BLACK),
+                ..default()
+            },
+        ))
+        .with_children(|builder| {
+            builder.spawn(TextBundle::from_section(
+                "Level Complete!",
+                TextStyle {
+                    font: font.clone(),
+                    font_size: 60.0,
+                    color: Color::GREEN,
+                },
+            ));
+            builder.spawn(TextBundle::from_section(
+                "Press Space to Continue",
+                TextStyle {
+                    font,
+                    font_size: 30.0,
+                    color: Color::WHITE,
+                },
+            ));
+        });
+}
+
+// Helper function for the "prime" question
+fn is_prime(n: i32) -> bool {
+    if n <= 1 {
+        return false;
+    }
+    for a in 2..=(n as f32).sqrt() as i32 {
+        if n % a == 0 {
+            return false;
+        }
+    }
+    true
+}

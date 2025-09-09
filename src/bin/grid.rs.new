@@ -1,0 +1,194 @@
+use bevy::prelude::*;
+use rand::Rng;
+
+// --- CONSTANTS ---
+const MARGIN: Val = Val::Px(12.);
+const NORMAL_BUTTON: Color = Color::srgb(0.25, 0.25, 0.25);
+const HOVERED_BUTTON: Color = Color::srgb(0.35, 0.35, 0.35);
+const PRESSED_BUTTON: Color = Color::srgb(0.15, 0.75, 0.15);
+
+fn main() {
+    App::new()
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Math Game".to_string(),
+                ..default()
+            }),
+            ..default()
+        }))
+        // --- REFACTORED: Cleaned up Startup systems ---
+        .add_systems(Startup, (setup_camera_and_resources, spawn_ui))
+        // --- NEW: Added Update systems for interactivity ---
+        .add_systems(Update, (handle_cell_clicks, update_button_colors))
+        .run();
+}
+
+// --- COMPONENTS and RESOURCES ---
+#[derive(Component)]
+struct GameCell {
+    value: i32,
+}
+
+#[derive(Component)]
+struct QuestionText;
+
+#[derive(Resource)]
+struct GameRules {
+    divisor: i32,
+}
+
+// --- SYSTEMS ---
+
+/// Handles one-time setup of the camera and game resources.
+fn setup_camera_and_resources(mut commands: Commands) {
+    // --- FIX (Bevy 0.16+): Use Camera2dBundle ---
+    commands.spawn(Camera2dBundle::default());
+    commands.insert_resource(GameRules { divisor: 3 });
+}
+
+/// The main UI spawner, which calls other functions to build the UI.
+fn spawn_ui(mut commands: Commands, asset_server: Res<AssetServer>) {
+    let font = asset_server.load("fonts/MonofurNerdFont-Bold.ttf");
+
+    commands
+        .spawn(NodeBundle {
+            style: Style {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                padding: UiRect::all(MARGIN),
+                row_gap: MARGIN,
+                ..default()
+            },
+            background_color: Color::BLACK.into(),
+            ..default()
+        })
+        .with_children(|parent| {
+            spawn_question_display(parent, &font);
+            spawn_grid(parent, &font);
+        });
+}
+
+/// Provides visual feedback for button interactions.
+fn update_button_colors(
+    mut interaction_query: Query<
+        (&Interaction, &mut BackgroundColor),
+        (Changed<Interaction>, With<Button>),
+    >,
+) {
+    for (interaction, mut color) in &mut interaction_query {
+        match *interaction {
+            Interaction::Pressed => *color = PRESSED_BUTTON.into(),
+            Interaction::Hovered => *color = HOVERED_BUTTON.into(),
+            Interaction::None => *color = NORMAL_BUTTON.into(),
+        }
+    }
+}
+
+/// Handles the game logic when a cell is clicked.
+fn handle_cell_clicks(
+    mut commands: Commands,
+    interaction_query: Query<(&Interaction, &GameCell, Entity), (Changed<Interaction>, With<Button>)>,
+    game_rules: Res<GameRules>,
+) {
+    for (interaction, cell, entity) in &interaction_query {
+        if *interaction == Interaction::Pressed {
+            if cell.value % game_rules.divisor == 0 {
+                println!("Correct! {} is divisible by {}.", cell.value, game_rules.divisor);
+                commands.entity(entity).despawn_recursive();
+            } else {
+                println!("Incorrect!");
+            }
+        }
+    }
+}
+
+// --- UI Spawning Helper Functions ---
+
+/// Spawns the top text display for the question.
+fn spawn_question_display(parent: &mut ChildBuilder, font: &Handle<Font>) {
+    parent
+        .spawn(NodeBundle::default())
+        .with_children(|parent| {
+            // --- FIX (Bevy 0.16+): Use TextBundle and TextStyle ---
+            parent.spawn((
+                TextBundle::from_section(
+                    "What numbers are divisible by 3?",
+                    TextStyle {
+                        font: font.clone(),
+                        font_size: 40.0,
+                        color: Color::WHITE,
+                    },
+                ),
+                QuestionText, // Tag this specific entity
+            ));
+        });
+}
+
+/// Spawns the container for the grid and all the cell buttons inside it.
+fn spawn_grid(parent: &mut ChildBuilder, font: &Handle<Font>) {
+    parent
+        .spawn(NodeBundle {
+            style: Style {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: MARGIN,
+                ..default()
+            },
+            ..default()
+        })
+        .with_children(|parent| {
+            for _ in 0..5 { // 5 rows
+                parent
+                    .spawn(NodeBundle {
+                        style: Style {
+                            width: Val::Percent(100.0),
+                            height: Val::Percent(100.0),
+                            flex_direction: FlexDirection::Row,
+                            column_gap: MARGIN,
+                            ..default()
+                        },
+                        ..default()
+                    })
+                    .with_children(|parent| {
+                        for _ in 0..6 { // 6 columns
+                            spawn_cell_button(parent, font);
+                        }
+                    });
+            }
+        });
+}
+
+/// Spawns a single interactive button with a random number.
+fn spawn_cell_button(parent: &mut ChildBuilder, font: &Handle<Font>) {
+    let mut rng = rand::thread_rng();
+    let cell_value = rng.gen_range(0..100);
+
+    parent
+        .spawn((
+            ButtonBundle {
+                style: Style {
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                background_color: NORMAL_BUTTON.into(),
+                ..default()
+            },
+            GameCell { value: cell_value },
+        ))
+        .with_children(|parent| {
+            parent.spawn(TextBundle::from_section(
+                cell_value.to_string(),
+                TextStyle {
+                    font: font.clone(),
+                    font_size: 32.0,
+                    color: Color::WHITE,
+                },
+            ));
+        });
+}

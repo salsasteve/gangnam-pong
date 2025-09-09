@@ -1,4 +1,5 @@
 mod ball;
+mod block;
 mod common;
 mod environment;
 mod paddle;
@@ -8,13 +9,12 @@ mod ui;
 use bevy::prelude::*;
 
 use ball::BallPlugin;
-use common::{Position, Velocity};
-
-use crate::common::CommonPlugin;
-use crate::environment::EnvironmentPlugin;
-use crate::paddle::PaddlePlugin;
-use crate::score::ScorePlugin;
-use crate::ui::UiPlugin;
+use block::BlockPlugin;
+use common::CommonPlugin;
+use environment::EnvironmentPlugin;
+use paddle::PaddlePlugin;
+use score::ScorePlugin;
+use ui::UiPlugin;
 
 fn spawn_camera(mut commands: Commands) {
     commands.spawn((Camera2d, Transform::from_xyz(0., 0., 0.)));
@@ -29,6 +29,7 @@ fn main() {
         .add_plugins(PaddlePlugin)
         .add_plugins(UiPlugin)
         .add_plugins(ScorePlugin)
+        .add_plugins(BlockPlugin)
         .add_systems(Startup, (spawn_camera,))
         .run();
 }

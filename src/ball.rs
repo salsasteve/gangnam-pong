@@ -1,6 +1,7 @@
 use bevy::math::bounding::{Aabb2d, BoundingCircle, BoundingVolume, IntersectsVolume};
 use bevy::prelude::*;
 
+use crate::block::Block;
 use crate::{Position, Velocity, common::Shape};
 
 pub struct BallPlugin;
@@ -46,7 +47,6 @@ fn spawn_ball(
 }
 
 fn move_ball(ball: Single<(&mut Position, &Velocity), With<Ball>>) {
-    println!("Moving ball... ");
     let (mut position, velocity) = ball.into_inner();
     position.0 += velocity.0 * BALL_SPEED;
 }
@@ -85,7 +85,7 @@ fn collide_with_side(ball: BoundingCircle, wall: Aabb2d) -> Option<Collision> {
 
 fn handle_collisions(
     mut ball: Query<(&mut Velocity, &Position, &Shape), With<Ball>>,
-    other_things: Query<(&Position, &Shape), Without<Ball>>,
+    other_things: Query<(&Position, &Shape), (Without<Ball>, Without<Block>)>,
 ) {
     if let Ok((mut ball_velocity, ball_position, ball_shape)) = ball.single_mut() {
         for (position, shape) in &other_things {
