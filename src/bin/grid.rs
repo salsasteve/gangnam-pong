@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use bevy::ui::UiSystem;
 use rand::Rng;
 
 const MARGIN: Val = Val::Px(12.);
@@ -17,7 +18,7 @@ fn main() {
             }),
             ..Default::default()
         }))
-        .init_state::<Screen>() 
+        .init_state::<Screen>()
         .add_systems(Startup, |mut next_state: ResMut<NextState<Screen>>| {
             next_state.set(Screen::Gameplay);
         })
@@ -46,21 +47,26 @@ fn main() {
         // // The core game loop systems run on Update
         // .add_systems(Update, (level_manager, spawn_level_ui))
         // .run();
-        .add_systems(OnEnter(Screen::Gameplay), (
-            setup_camera,
-            trigger_level_generation,
-            spawn_player,
-        ))
+        .add_systems(
+            OnEnter(Screen::Gameplay),
+            (setup_camera, trigger_level_generation, spawn_player),
+        )
+        // Move the system back to Update
         .add_systems(
             Update,
             (
-                // level_manager,
-                // spawn_level_ui.after(level_manager),
-                // regenerate_level_on_input,
-                (player_movement, /* sync_player_transform */).chain(),
+                level_manager,
+                spawn_level_ui.after(level_manager),
+                regenerate_level_on_input,
+                player_movement,
+                // The original ordering was correct, the logic inside was wrong
+                sync_player_transform
+                    .after(player_movement)
+                    .after(UiSystem::Layout),
             )
-            .run_if(in_state(Screen::Gameplay)), // Only run these when in Gameplay
+                .run_if(in_state(Screen::Gameplay)),
         )
+        // No longer need PostUpdate
         .run();
 }
 
@@ -129,7 +135,16 @@ pub struct PlayerPosition {
 pub struct Player;
 
 fn setup_camera(mut commands: Commands) {
-    commands.spawn((Camera2d, Transform::default(), GlobalTransform::default()));
+    commands.spawn((
+        Camera {
+            // A higher order renders later. The UI camera is at order 0.
+            order: 1,
+            ..default()
+        },
+        Camera2d,
+        Transform::default(),
+        GlobalTransform::default(),
+    ));
 }
 
 fn trigger_level_generation(mut event_writer: EventWriter<GenerateLevelEvent>) {
@@ -268,26 +283,30 @@ pub fn player_movement(
 }
 
 pub fn sync_player_transform(
+    camera_query: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
     player_pos: Res<PlayerPosition>,
     mut player_query: Query<&mut Transform, With<Player>>,
     cells_query: Query<(&GridCell, &GlobalTransform), Without<Player>>,
 ) {
-    // Only run this system if the player's logical position has changed
-    // if !player_pos.is_changed() {
-    //     return;
-    // }
+    // Use .get_single() to avoid panicking if the camera isn't ready on the first frame
+    if let Ok((camera, camera_transform)) = camera_query.get_single() {
+        for (cell, cell_global_transform) in &cells_query {
+            if cell.row == player_pos.row && cell.col == player_pos.col {
+                if let Ok(mut player_transform) = player_query.get_single_mut() {
+                    let ui_position = cell_global_transform.translation().truncate();
 
-    for (cell, cell_global_transform) in &cells_query {
-        if cell.row == player_pos.row && cell.col == player_pos.col {
-            if let Ok(mut player_transform) = player_query.single_mut() {
-                // ... (the rest of the code is correct)
-                let cell_position = cell_global_transform.translation();
-                player_transform.translation.x = cell_position.x;
-                player_transform.translation.y = cell_position.y;
-                player_transform.translation.z = 999.0;
-                player_transform.scale = Vec3::ONE;
+                    // Use `if let Some(...)` which is the correct return type
+                    if let Ok(world_position) =
+                        camera.viewport_to_world_2d(camera_transform, ui_position)
+                    {
+                        player_transform.translation.x = world_position.x;
+                        player_transform.translation.y = world_position.y;
+                        player_transform.translation.z = 1.0;
+                        player_transform.scale = Vec3::ONE;
+                    }
+                }
+                break;
             }
-            break;
         }
     }
 }
@@ -306,13 +325,8 @@ pub fn spawn_player(
         Player,
         Mesh2d(player_mesh),
         MeshMaterial2d(player_material),
-
-        // --- THIS IS THE TEST ---
-        // We are forcing the player to be visible at (0, 0) on top of everything.
-        // We use Transform::from_xyz to be explicit.
-        Transform::from_xyz(0.0, 0.0, 999.0),
+        Transform::from_scale(Vec3::splat(0.0)),
         // -------------------------
-
         GlobalTransform::default(),
         Visibility::default(),
         StateScoped(Screen::Gameplay),
@@ -345,6 +359,7 @@ pub fn spawn_player(
 fn game_grid_builder(builder: &mut ChildSpawnerCommands, font: Handle<Font>) {
     builder
         .spawn(Node {
+            flex_grow: 1.0,
             width: Val::Percent(100.),
             height: Val::Percent(100.),
             flex_direction: FlexDirection::Column,
