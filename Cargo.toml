@@ -5,4 +5,6 @@ edition = "2024"
 
 [dependencies]
 bevy = "0.16.1"
+avian2d = "0.3"
 rand = "0.9.2"
+

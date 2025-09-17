@@ -1,7 +1,7 @@
+use avian2d::prelude::*;
 use bevy::prelude::*;
 
 use crate::ball::Ball;
-use crate::common::{Position, Velocity};
 
 pub struct ScorePlugin;
 
@@ -47,7 +47,7 @@ fn detect_scoring(
 }
 
 fn reset_ball(
-    mut ball: Query<(&mut Position, &mut Velocity), With<Ball>>,
+    mut ball: Query<(&mut Position, &mut LinearVelocity), With<Ball>>,
     mut events: EventReader<Scored>,
 ) {
     for event in events.read() {

@@ -1,26 +1,20 @@
-use bevy::math::bounding::{Aabb2d, BoundingCircle, BoundingVolume, IntersectsVolume};
 use bevy::prelude::*;
 
-use crate::{Position, Velocity, common::Shape};
+use avian2d::prelude::*;
 
 pub struct BallPlugin;
 
 impl Plugin for BallPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_ball)
-            .add_systems(Update, (move_ball, handle_collisions));
+        app.add_systems(Startup, spawn_ball);
+        app.add_systems(Update, maintain_constant_ball_speed);
     }
 }
 
-const BALL_SIZE: f32 = 5.;
-const BALL_SPEED: f32 = 1.;
+const BALL_RADIUS: f32 = 10.;
+const BALL_SPEED: f32 = 500.;
 
 #[derive(Component)]
-#[require(
-    Position,
-    Velocity = Velocity(Vec2::new(-1., 1.)),
-    Shape = Shape(Vec2::new(BALL_SIZE, BALL_SIZE)),
-)]
 pub struct Ball;
 
 fn spawn_ball(
@@ -28,86 +22,30 @@ fn spawn_ball(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
-    println!("Spawning ball...");
+    debug!("Spawning ball...");
 
-    let shape = Circle::new(BALL_SIZE);
+    let ball: Circle = Circle::new(BALL_RADIUS).into();
     let color = Color::srgb(1., 0., 0.);
 
-    // `Assets::add` will load these into memory and return a `Handle` (an ID)
-    // to these assets. When all references to this `Handle` are cleaned up
-    // the asset is cleaned up.
-    let mesh: Handle<Mesh> = meshes.add(shape);
+    let mesh: Handle<Mesh> = meshes.add(ball);
     let material = materials.add(color);
 
-    // Here we are using `spawn` instead of `spawn_empty` followed by an
-    // `insert`. They mean the same thing, letting us spawn many components on a
-    // new entity at once.
-    commands.spawn((Ball, Mesh2d(mesh), MeshMaterial2d(material)));
+    commands.spawn((
+        Ball,
+        RigidBody::Dynamic,
+        Collider::circle(BALL_RADIUS),
+        CollidingEntities::default(),
+        Mesh2d(mesh),
+        MeshMaterial2d(material),
+        Friction::ZERO.with_combine_rule(CoefficientCombine::Min),
+        Mass(1.),
+        Restitution::new(1.0).with_combine_rule(CoefficientCombine::Max),
+        LinearVelocity(Vec2::new(100.0, -100.0)),
+    ));
 }
 
-fn move_ball(ball: Single<(&mut Position, &Velocity), With<Ball>>) {
-    println!("Moving ball... ");
-    let (mut position, velocity) = ball.into_inner();
-    position.0 += velocity.0 * BALL_SPEED;
-}
-
-#[derive(Debug, PartialEq, Eq, Copy, Clone)]
-enum Collision {
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
-
-// Returns `Some` if `ball` collides with `wall`. The returned `Collision` is the
-// side of `wall` that `ball` hit.
-fn collide_with_side(ball: BoundingCircle, wall: Aabb2d) -> Option<Collision> {
-    if !ball.intersects(&wall) {
-        return None;
-    }
-
-    let closest = wall.closest_point(ball.center());
-    let offset = ball.center() - closest;
-    let side = if offset.x.abs() > offset.y.abs() {
-        if offset.x < 0. {
-            Collision::Left
-        } else {
-            Collision::Right
-        }
-    } else if offset.y > 0. {
-        Collision::Top
-    } else {
-        Collision::Bottom
-    };
-
-    Some(side)
-}
-
-fn handle_collisions(
-    mut ball: Query<(&mut Velocity, &Position, &Shape), With<Ball>>,
-    other_things: Query<(&Position, &Shape), Without<Ball>>,
-) {
-    if let Ok((mut ball_velocity, ball_position, ball_shape)) = ball.single_mut() {
-        for (position, shape) in &other_things {
-            if let Some(collision) = collide_with_side(
-                BoundingCircle::new(ball_position.0, ball_shape.0.x),
-                Aabb2d::new(position.0, shape.0 / 2.),
-            ) {
-                match collision {
-                    Collision::Left => {
-                        ball_velocity.0.x *= -1.;
-                    }
-                    Collision::Right => {
-                        ball_velocity.0.x *= -1.;
-                    }
-                    Collision::Top => {
-                        ball_velocity.0.y *= -1.;
-                    }
-                    Collision::Bottom => {
-                        ball_velocity.0.y *= -1.;
-                    }
-                }
-            }
-        }
+fn maintain_constant_ball_speed(mut query: Query<&mut LinearVelocity, With<Ball>>) {
+    if let Ok(mut linear_velocity) = query.single_mut() {
+        linear_velocity.0 = linear_velocity.normalize_or_zero() * BALL_SPEED;
     }
 }
